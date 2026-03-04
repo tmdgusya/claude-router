@@ -16,6 +16,7 @@ Claude Router는 Claude Code와 여러 AI 프로바이더(Anthropic, GLM, Kimi) 
 - **동시성 제한**: 프로바이더별 동시 요청 제한으로 과부하 방지
 - **핫 리로드**: 서버 재시작 없이 설정 변경 가능
 - **토큰 추적**: 프로바이더/티어별 사용량 및 비용 모니터링
+- **토큰 사용량 대시보드**: 실시간 차트가 포함된 내장 웹 대시보드 (React + shadcn/ui)
 - **폴백 지원**: 실패 시 자동 재시도
 - **CLI 도구**: 작업 전환 및 통계 확인을 위한 `cr` 명령어
 
@@ -166,7 +167,7 @@ fallback:
 logging:
   level: "info"
   file: "logs/router.log"
-  token_stats_file: "logs/tokens.json"
+  token_stats_db: "logs/stats.db"
 ```
 
 ### 작업 유형 설명
@@ -287,6 +288,73 @@ cr stats
 | `/api/stats/reset` | POST | 통계 초기화 |
 | `/api/reload` | POST | 설정 강제 리로드 |
 
+## 📊 토큰 사용량 대시보드
+
+라우터에는 토큰 사용량을 실시간으로 시각화하는 내장 웹 대시보드가 포함되어 있습니다. 대시보드는 Go 바이너리에 임베드되어 별도의 프론트엔드 서버가 필요 없습니다.
+
+### 대시보드 접속
+
+라우터가 실행 중이면 브라우저에서 열기:
+
+```
+http://127.0.0.1:8080/dashboard
+```
+
+### 구성 요소
+
+| 컴포넌트 | 설명 |
+|-----------|------|
+| **요약 카드** | 총 입력/출력 토큰, 요청 수, 활성 프로바이더 수 |
+| **시간별 사용량** | 토큰 소비 라인 차트 (1시간 / 24시간 / 7일) |
+| **프로바이더 분포** | 프로바이더별 트래픽 분배 파이 차트 |
+| **티어 분포** | haiku / sonnet / opus 사용량 파이 차트 |
+| **모델별 사용량** | 요청 모델별 토큰 사용량 바 차트 |
+| **요청 테이블** | 최근 요청 목록 (프로바이더, 모델, 티어, 토큰 수) |
+
+대시보드는 30초마다 자동 갱신되며, 연결 상태 표시기가 포함되어 있습니다.
+
+### 대시보드 API 엔드포인트
+
+대시보드를 구동하는 API로, 독립적으로도 사용할 수 있습니다:
+
+| 엔드포인트 | 메서드 | 설명 |
+|----------|--------|------|
+| `/api/dashboard/summary` | GET | 프로바이더, 모델, 티어별 집계 통계 |
+| `/api/dashboard/timeseries?range=1h` | GET | 시간 단위 토큰 사용량 (`1h`, `24h`, `7d`) |
+| `/api/dashboard/requests?limit=50` | GET | 최근 요청 기록 |
+
+### 프론트엔드 개발
+
+핫 리로드를 사용한 프론트엔드 개발:
+
+```bash
+# 터미널 1: Go 라우터 시작
+make run
+
+# 터미널 2: Vite 개발 서버 시작 (API를 :8080으로 프록시)
+cd web && bun run dev
+```
+
+Vite 개발 서버는 `http://localhost:5173`에서 실행되며, `/api` 요청을 Go 서버로 프록시합니다.
+
+### 빌드
+
+프론트엔드는 React, TypeScript, Tailwind CSS, shadcn/ui, Recharts로 구축되었습니다. `make build` 실행 시 프론트엔드가 컴파일되어 Go 바이너리에 임베드됩니다:
+
+```bash
+make build    # web/dist 빌드 → bin/claude-router에 임베드
+```
+
+### 기술 스택
+
+| 레이어 | 기술 |
+|--------|------|
+| UI 프레임워크 | React 19 + TypeScript |
+| 스타일링 | Tailwind CSS + shadcn/ui |
+| 차트 | Recharts |
+| 데이터 저장소 | SQLite (WAL 모드, 비동기 쓰기) |
+| 임베딩 | Go `embed` 패키지 |
+
 ## 🏗️ 아키텍처
 
 ```
@@ -306,8 +374,10 @@ cr stats
 | `internal/proxy` | 라우팅 로직이 포함된 HTTP 프록시 핸들러 |
 | `internal/router` | 티어 감지, 가중치 선택, 제한 관리 |
 | `internal/config` | 핫 리로드 지원 YAML 설정 로딩 |
-| `internal/control` | Control API 엔드포인트 |
+| `internal/control` | Control API + 대시보드 API 엔드포인트 |
+| `internal/storage` | SQLite 기반 토큰 사용량 저장소 |
 | `internal/logging` | 토큰 사용량 추적 |
+| `web/` | React + shadcn/ui 대시보드 프론트엔드 |
 | `cmd/cr` | 작업 전환용 CLI 도구 |
 
 ## 🧪 테스트

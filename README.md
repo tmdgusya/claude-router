@@ -16,6 +16,7 @@ Claude Router is an HTTP proxy that sits between Claude Code and multiple AI pro
 - **Concurrency Limiting**: Prevent overwhelming providers with per-provider limits
 - **Hot Config Reload**: Change configuration without restarting the server
 - **Token Tracking**: Monitor usage and costs per provider/tier
+- **Token Usage Dashboard**: Built-in web dashboard with real-time charts (React + shadcn/ui)
 - **Fallback Support**: Automatic retry on failures
 - **CLI Tool**: `cr` command for easy task switching and stats
 
@@ -161,7 +162,7 @@ fallback:
 logging:
   level: "info"
   file: "logs/router.log"
-  token_stats_file: "logs/tokens.json"
+  token_stats_db: "logs/stats.db"
 ```
 
 ### Task Types Explained
@@ -242,6 +243,73 @@ Output format:
 | `/api/stats/reset` | POST | Reset statistics |
 | `/api/reload` | POST | Force config reload |
 
+## 📊 Token Usage Dashboard
+
+The router includes a built-in web dashboard for visualizing token usage in real-time. The dashboard is embedded into the Go binary — no separate frontend server needed.
+
+### Accessing the Dashboard
+
+Once the router is running, open your browser:
+
+```
+http://127.0.0.1:8080/dashboard
+```
+
+### What You'll See
+
+| Component | Description |
+|-----------|-------------|
+| **Summary Cards** | Total input/output tokens, request count, active providers |
+| **Usage Over Time** | Line chart of token consumption (1h / 24h / 7d) |
+| **Provider Distribution** | Pie chart showing traffic split across providers |
+| **Tier Distribution** | Pie chart of haiku / sonnet / opus usage |
+| **Model Bar Chart** | Token usage breakdown per requested model |
+| **Request Table** | Recent requests with provider, model, tier, and token counts |
+
+The dashboard auto-refreshes every 30 seconds and shows a connection status indicator.
+
+### Dashboard API Endpoints
+
+These endpoints power the dashboard and can be used independently:
+
+| Endpoint | Method | Description |
+|----------|--------|-------------|
+| `/api/dashboard/summary` | GET | Aggregated stats by provider, model, and tier |
+| `/api/dashboard/timeseries?range=1h` | GET | Time-bucketed token usage (`1h`, `24h`, `7d`) |
+| `/api/dashboard/requests?limit=50` | GET | Recent request records |
+
+### Frontend Development
+
+For frontend development with hot-reload:
+
+```bash
+# Terminal 1: Start the Go router
+make run
+
+# Terminal 2: Start Vite dev server (proxies API to :8080)
+cd web && bun run dev
+```
+
+The Vite dev server runs on `http://localhost:5173` and proxies `/api` requests to the Go server.
+
+### Build
+
+The frontend is built with React, TypeScript, Tailwind CSS, shadcn/ui, and Recharts. During `make build`, the frontend is compiled and embedded into the Go binary:
+
+```bash
+make build    # Builds web/dist → embeds into bin/claude-router
+```
+
+### Tech Stack
+
+| Layer | Technology |
+|-------|-----------|
+| UI Framework | React 19 + TypeScript |
+| Styling | Tailwind CSS + shadcn/ui |
+| Charts | Recharts |
+| Data Storage | SQLite (WAL mode, async writes) |
+| Embedding | Go `embed` package |
+
 ## 🏗️ Architecture
 
 ```
@@ -261,8 +329,10 @@ Output format:
 | `internal/proxy` | HTTP proxy handlers with routing logic |
 | `internal/router` | Tier detection, weighted selection, limiting |
 | `internal/config` | YAML config loading with hot-reload |
-| `internal/control` | Control API endpoints |
+| `internal/control` | Control API + Dashboard API endpoints |
+| `internal/storage` | SQLite-backed token usage storage |
 | `internal/logging` | Token usage tracking |
+| `web/` | React + shadcn/ui dashboard frontend |
 | `cmd/cr` | CLI tool for task switching |
 
 ## 🧪 Testing
