@@ -9,7 +9,8 @@ providers:
     base_url: ""
     auth_token: ""        # Leave empty to use ANTHROPIC_API_KEY env var
     auth_token_env: "ANTHROPIC_API_KEY"
-    timeout_ms: 120000
+    timeout_ms: 180000
+    max_concurrent: 10
   glm:
     base_url: "https://api.z.ai/api/anthropic"
     auth_token: ""        # Set your token here or use env var
@@ -17,11 +18,21 @@ providers:
     timeout_ms: 300000
     headers:
       anthropic-version: "2023-06-01"
+    max_concurrent: 20
+  glm-premium:
+    base_url: "https://api.z.ai/api/anthropic"
+    auth_token: ""
+    auth_token_env: "GT_GLM_AUTH_TOKEN"
+    timeout_ms: 300000
+    headers:
+      anthropic-version: "2023-06-01"
+    max_concurrent: 3
   kimi:
     base_url: "https://api.kimi.com/coding/"
     auth_token: ""        # Set your token here or use env var
     auth_token_env: "GT_KIMI_AUTH_TOKEN"
     timeout_ms: 120000
+    max_concurrent: 10
 
 tier_patterns:
   haiku: ["haiku", "glm-4.7-flash"]
@@ -76,6 +87,63 @@ task_types:
     sonnet:
       - provider: claude
         weight: 100
+    opus:
+      - provider: claude
+        weight: 100
+
+  planning:
+    haiku:
+      - provider: glm
+        weight: 100
+        model: "glm-5"
+    sonnet:
+      - provider: claude
+        weight: 60
+      - provider: kimi
+        weight: 40
+        model: "kimi-k2.5"
+    opus:
+      - provider: claude
+        weight: 100
+
+  execution-hard:
+    haiku:
+      - provider: glm
+        weight: 100
+        model: "glm-4.7-flash"
+    sonnet:
+      - provider: kimi
+        weight: 100
+        model: "kimi-k2.5"
+    opus:
+      - provider: claude
+        weight: 100
+
+  execution-medium:
+    haiku:
+      - provider: glm
+        weight: 100
+        model: "glm-4.7-flash"
+    sonnet:
+      - provider: kimi
+        weight: 50
+        model: "kimi-k2.5"
+      - provider: glm
+        weight: 50
+        model: "glm-5"
+    opus:
+      - provider: claude
+        weight: 100
+
+  execution-easy:
+    haiku:
+      - provider: glm
+        weight: 100
+        model: "glm-4.7-flash"
+    sonnet:
+      - provider: kimi
+        weight: 100
+        model: "kimi-k2.5"
     opus:
       - provider: claude
         weight: 100
