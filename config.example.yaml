@@ -155,4 +155,4 @@ fallback:
 logging:
   level: "info"
   file: "logs/router.log"
-  token_stats_file: "logs/tokens.json"
+  token_stats_db: "logs/tokens.json"

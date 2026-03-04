@@ -24,3 +24,9 @@ logs/
 
 # OMC
 .omc/
+
+# Web
+web/node_modules/
+web/dist/
+web/.vite/
+cmd/router/static/

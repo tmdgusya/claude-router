@@ -44,9 +44,9 @@ type FallbackConfig struct {
 }
 
 type LoggingConfig struct {
-	Level          string `yaml:"level"`
-	File           string `yaml:"file"`
-	TokenStatsFile string `yaml:"token_stats_file"`
+	Level        string `yaml:"level"`
+	File         string `yaml:"file"`
+	TokenStatsDB string `yaml:"token_stats_db"`
 }
 
 type Config struct {
