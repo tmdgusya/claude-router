@@ -2,26 +2,32 @@ package control
 
 import (
 	"encoding/json"
+	"log"
 	"net/http"
 
 	"github.com/roach/claude-router/internal/config"
-	"github.com/roach/claude-router/internal/logging"
+	"github.com/roach/claude-router/internal/storage"
 )
 
 type API struct {
 	cfg        *config.Config
-	stats      *logging.TokenStats
+	store      storage.Store
 	configPath string
 }
 
-func NewAPI(cfg *config.Config, stats *logging.TokenStats, configPath string) *API {
-	return &API{cfg: cfg, stats: stats, configPath: configPath}
+func NewAPI(cfg *config.Config, store storage.Store, configPath string) *API {
+	return &API{cfg: cfg, store: store, configPath: configPath}
 }
 
 func (a *API) HandleStatus(w http.ResponseWriter, r *http.Request) {
+	stats, err := a.store.LegacySummary()
+	if err != nil {
+		log.Printf("[api] LegacySummary error: %v", err)
+		stats = make(map[string]*storage.LegacyProviderStats)
+	}
 	status := map[string]interface{}{
 		"current_task": a.cfg.GetCurrentTask(),
-		"stats":        a.stats.Summary(),
+		"stats":        stats,
 	}
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(status)
@@ -66,14 +72,23 @@ func (a *API) HandleReload(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) HandleStats(w http.ResponseWriter, r *http.Request) {
+	stats, err := a.store.LegacySummary()
+	if err != nil {
+		log.Printf("[api] LegacySummary error: %v", err)
+		stats = make(map[string]*storage.LegacyProviderStats)
+	}
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(a.stats.Summary())
+	json.NewEncoder(w).Encode(stats)
 }
 
 func (a *API) HandleStatsReset(w http.ResponseWriter, r *http.Request) {
-	a.stats.Reset()
+	// SQLite storage does not support reset — historical records are preserved.
+	// Return success for backward compatibility but do not truncate data.
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]string{"status": "reset"})
+	json.NewEncoder(w).Encode(map[string]string{
+		"status":  "ok",
+		"message": "stats reset is a no-op with SQLite storage; historical records are preserved",
+	})
 }
 
 func (a *API) HandleHealth(w http.ResponseWriter, r *http.Request) {

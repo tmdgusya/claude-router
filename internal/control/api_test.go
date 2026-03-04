@@ -2,11 +2,13 @@ package control
 
 import (
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/roach/claude-router/internal/config"
-	"github.com/roach/claude-router/internal/logging"
+	"github.com/roach/claude-router/internal/storage"
 )
 
 func testConfig() *config.Config {
@@ -19,10 +21,24 @@ func testConfig() *config.Config {
 	}
 }
 
+func testStore(t *testing.T) storage.Store {
+	t.Helper()
+	dbPath := filepath.Join(t.TempDir(), "test.db")
+	store, err := storage.NewSQLiteStore(dbPath)
+	if err != nil {
+		t.Fatalf("failed to create test store: %v", err)
+	}
+	t.Cleanup(func() {
+		store.Close()
+		os.Remove(dbPath)
+	})
+	return store
+}
+
 func TestGetStatus(t *testing.T) {
 	cfg := testConfig()
-	stats := logging.NewTokenStats("")
-	api := NewAPI(cfg, stats, "")
+	store := testStore(t)
+	api := NewAPI(cfg, store, "")
 
 	req := httptest.NewRequest("GET", "/api/status", nil)
 	w := httptest.NewRecorder()
@@ -38,8 +54,8 @@ func TestGetStatus(t *testing.T) {
 
 func TestSetTaskType(t *testing.T) {
 	cfg := testConfig()
-	stats := logging.NewTokenStats("")
-	api := NewAPI(cfg, stats, "")
+	store := testStore(t)
+	api := NewAPI(cfg, store, "")
 
 	req := httptest.NewRequest("PUT", "/api/task-type", strings.NewReader(`{"task_type":"coding"}`))
 	req.Header.Set("Content-Type", "application/json")
@@ -56,8 +72,8 @@ func TestSetTaskType(t *testing.T) {
 
 func TestSetTaskType_Invalid(t *testing.T) {
 	cfg := testConfig()
-	stats := logging.NewTokenStats("")
-	api := NewAPI(cfg, stats, "")
+	store := testStore(t)
+	api := NewAPI(cfg, store, "")
 
 	req := httptest.NewRequest("PUT", "/api/task-type", strings.NewReader(`{"task_type":"nonexistent"}`))
 	req.Header.Set("Content-Type", "application/json")
@@ -71,8 +87,8 @@ func TestSetTaskType_Invalid(t *testing.T) {
 
 func TestHealthCheck(t *testing.T) {
 	cfg := testConfig()
-	stats := logging.NewTokenStats("")
-	api := NewAPI(cfg, stats, "")
+	store := testStore(t)
+	api := NewAPI(cfg, store, "")
 
 	req := httptest.NewRequest("GET", "/api/health", nil)
 	w := httptest.NewRecorder()

@@ -4,11 +4,12 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"time"
 
 	"github.com/roach/claude-router/internal/config"
-	"github.com/roach/claude-router/internal/logging"
 	"github.com/roach/claude-router/internal/provider"
 	"github.com/roach/claude-router/internal/router"
+	"github.com/roach/claude-router/internal/storage"
 )
 
 type Handler struct {
@@ -16,10 +17,10 @@ type Handler struct {
 	detector *router.TierDetector
 	selector *router.WeightedSelector
 	limiter  *router.LimiterMap
-	stats    *logging.TokenStats
+	store    storage.Store
 }
 
-func NewHandler(cfg *config.Config, stats *logging.TokenStats) *Handler {
+func NewHandler(cfg *config.Config, store storage.Store) *Handler {
 	// Build concurrency limits from provider configs
 	limits := make(map[string]int)
 	for name, p := range cfg.Providers {
@@ -30,7 +31,7 @@ func NewHandler(cfg *config.Config, stats *logging.TokenStats) *Handler {
 		detector: router.NewTierDetector(cfg.TierPatterns),
 		selector: router.NewWeightedSelector(),
 		limiter:  router.NewLimiterMap(limits),
-		stats:    stats,
+		store:    store,
 	}
 }
 
@@ -129,8 +130,20 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 
 		// Record token stats
-		if h.stats != nil {
-			h.stats.Record(entry.Provider, tier, usage.InputTokens, usage.OutputTokens)
+		routedModel := entry.Model
+		if routedModel == "" {
+			routedModel = model
+		}
+		if h.store != nil {
+			h.store.Record(storage.RequestRecord{
+				Timestamp:      time.Now(),
+				Provider:       entry.Provider,
+				RequestedModel: model,
+				RoutedModel:    routedModel,
+				Tier:           tier,
+				InputTokens:    usage.InputTokens,
+				OutputTokens:   usage.OutputTokens,
+			})
 		}
 
 		log.Printf("routed %s/%s → %s (in:%d out:%d)",
