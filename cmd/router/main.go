@@ -1,20 +1,26 @@
 package main
 
 import (
+	"embed"
 	"flag"
 	"fmt"
+	"io/fs"
 	"log"
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 
 	"github.com/fsnotify/fsnotify"
 	"github.com/roach/claude-router/internal/config"
 	"github.com/roach/claude-router/internal/control"
-	"github.com/roach/claude-router/internal/logging"
 	"github.com/roach/claude-router/internal/proxy"
+	"github.com/roach/claude-router/internal/storage"
 )
+
+//go:embed all:static
+var staticFS embed.FS
 
 func main() {
 	configPath := flag.String("config", "config.yaml", "path to config file")
@@ -25,7 +31,6 @@ func main() {
 		log.Fatalf("failed to load config: %v", err)
 	}
 
-	// Ensure log directory exists
 	os.MkdirAll("logs", 0755)
 
 	if cfg.Logging.File != "" {
@@ -37,37 +42,38 @@ func main() {
 		log.SetOutput(logFile)
 	}
 
-	stats := logging.NewTokenStats(cfg.Logging.TokenStatsFile)
-	stats.Load()
+	store, err := storage.NewSQLiteStore(cfg.Logging.TokenStatsDB)
+	if err != nil {
+		log.Fatalf("failed to open stats db: %v", err)
+	}
+	defer store.Close()
 
-	// Set up HTTP mux
 	mux := http.NewServeMux()
 
-	// Proxy handler for /v1/messages (with routing)
-	proxyHandler := proxy.NewHandler(cfg, stats)
+	proxyHandler := proxy.NewHandler(cfg, store)
 	mux.Handle("POST /v1/messages", proxyHandler)
 
-	// Pass-through handler for other /v1/* endpoints (organizations, account, etc.)
 	passThroughHandler := proxy.NewPassThroughHandler(cfg)
 	mux.Handle("/v1/", passThroughHandler)
 
-	// Control API
-	api := control.NewAPI(cfg, stats, *configPath)
+	api := control.NewAPI(cfg, store, *configPath)
 	api.RegisterRoutes(mux)
 
-	// Config file watcher
+	dashAPI := control.NewDashboardAPI(store)
+	dashAPI.RegisterDashboardRoutes(mux)
+
+	serveDashboard(mux)
+
 	go watchConfig(*configPath, cfg)
 
-	// Periodic stats save
 	go func() {
 		sig := make(chan os.Signal, 1)
 		signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
 		<-sig
-		stats.Save()
+		store.Close()
 		os.Exit(0)
 	}()
 
-	// Wrap mux with logging middleware
 	loggedMux := proxy.NewLoggingMiddleware(mux)
 
 	addr := fmt.Sprintf("%s:%d", cfg.Server.Host, cfg.Server.Port)
@@ -75,6 +81,38 @@ func main() {
 	if err := http.ListenAndServe(addr, loggedMux); err != nil {
 		log.Fatalf("server error: %v", err)
 	}
+}
+
+func serveDashboard(mux *http.ServeMux) {
+	distFS, err := fs.Sub(staticFS, "static")
+	if err != nil {
+		log.Fatalf("failed to create sub filesystem: %v", err)
+	}
+	fileServer := http.FileServer(http.FS(distFS))
+
+	mux.HandleFunc("/dashboard", func(w http.ResponseWriter, r *http.Request) {
+		serveIndex(w, distFS)
+	})
+	mux.HandleFunc("/dashboard/", func(w http.ResponseWriter, r *http.Request) {
+		serveIndex(w, distFS)
+	})
+
+	mux.HandleFunc("/assets/", func(w http.ResponseWriter, r *http.Request) {
+		fileServer.ServeHTTP(w, r)
+	})
+}
+
+func serveIndex(w http.ResponseWriter, distFS fs.FS) {
+	index, err := fs.ReadFile(distFS, "index.html")
+	if err != nil {
+		http.Error(w, "dashboard not found", http.StatusNotFound)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	if strings.Contains(string(index), "<script") {
+		w.Header().Set("Cache-Control", "no-cache")
+	}
+	w.Write(index)
 }
 
 func watchConfig(path string, cfg *config.Config) {
