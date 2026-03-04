@@ -1,6 +1,6 @@
 # Binaries
-claude-router
-cr
+/claude-router
+/cr
 /bin/
 
 # Config with secrets
