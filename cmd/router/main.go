@@ -133,7 +133,7 @@ func watchConfig(path string, cfg *config.Config) {
 					log.Printf("config reload failed: %v", err)
 					continue
 				}
-				*cfg = *newCfg
+				cfg.UpdateFrom(newCfg)
 				log.Printf("config reloaded (task: %s)", cfg.GetCurrentTask())
 			}
 		case err := <-watcher.Errors:
