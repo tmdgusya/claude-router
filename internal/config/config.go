@@ -106,6 +106,22 @@ func (c *Config) GetCurrentTask() string {
 	return c.CurrentTask
 }
 
+// UpdateFrom safely copies fields from another Config under the mutex.
+func (c *Config) UpdateFrom(other *Config) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.Server = other.Server
+	c.Providers = other.Providers
+	c.TierPatterns = other.TierPatterns
+	c.TaskTypes = other.TaskTypes
+	c.Fallback = other.Fallback
+	c.Logging = other.Logging
+	// Preserve CurrentTask if the new config doesn't set one
+	if other.CurrentTask != "" {
+		c.CurrentTask = other.CurrentTask
+	}
+}
+
 func (c *Config) GetProvider(name string) (ProviderConfig, bool) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
