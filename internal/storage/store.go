@@ -21,12 +21,22 @@ type Store interface {
 	// for backward compatibility with existing /api/stats endpoint.
 	LegacySummary() (map[string]*LegacyProviderStats, error)
 
+	// UpdateMetrics updates the dynamic metrics for a provider.
+	UpdateMetrics(providerID string, intelligence, stability, successRate float64) error
+
+	// GetMetrics retrieves current metrics for all providers.
+	GetMetrics() (map[string]*ProviderMetrics, error)
+
+	// RecordFeedback stores user feedback for a specific request.
+	RecordFeedback(requestID string, rating int) error
+
 	// Close closes the storage connection and flushes any pending writes.
 	Close() error
 }
 
 // RequestRecord represents a single API request with token usage.
 type RequestRecord struct {
+	UUID           string    `json:"uuid"`
 	Timestamp      time.Time `json:"timestamp"`
 	Provider       string    `json:"provider"`
 	RequestedModel string    `json:"requested_model"`
@@ -34,6 +44,19 @@ type RequestRecord struct {
 	Tier           string    `json:"tier"`
 	InputTokens    int       `json:"input_tokens"`
 	OutputTokens   int       `json:"output_tokens"`
+	LatencyMs      int       `json:"latency_ms"`
+	Error          string    `json:"error,omitempty"`
+}
+
+// ProviderMetrics contains dynamic routing metrics for a provider.
+type ProviderMetrics struct {
+	ProviderID    string    `json:"provider_id"`
+	Intelligence  float64   `json:"intelligence"`
+	Stability     float64   `json:"stability"`
+	SuccessRate   float64   `json:"success_rate"`
+	TotalRequests int       `json:"total_requests"`
+	TotalErrors   int       `json:"total_errors"`
+	LastUpdated   time.Time `json:"last_updated"`
 }
 
 // DashboardSummary contains aggregated statistics for the dashboard.

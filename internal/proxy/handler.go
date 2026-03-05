@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/roach/claude-router/internal/config"
 	"github.com/roach/claude-router/internal/provider"
 	"github.com/roach/claude-router/internal/router"
@@ -15,7 +16,7 @@ import (
 type Handler struct {
 	cfg      *config.Config
 	detector *router.TierDetector
-	selector *router.WeightedSelector
+	selector *router.DynamicSelector
 	limiter  *router.LimiterMap
 	store    storage.Store
 }
@@ -29,13 +30,16 @@ func NewHandler(cfg *config.Config, store storage.Store) *Handler {
 	return &Handler{
 		cfg:      cfg,
 		detector: router.NewTierDetector(cfg.TierPatterns),
-		selector: router.NewWeightedSelector(),
+		selector: router.NewDynamicSelector(store),
 		limiter:  router.NewLimiterMap(limits),
 		store:    store,
 	}
 }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	requestUUID := uuid.New().String()
+	startTime := time.Now()
+
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
 		log.Printf("[PROXY] Error reading request body: %v", err)
@@ -47,11 +51,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	model := extractModel(body)
 	tier := h.detector.Detect(model)
 	routes := h.cfg.GetRoutes(tier)
+	taskType := h.cfg.GetCurrentTask()
 
-	log.Printf("[PROXY] model=%s tier=%s routes=%d", model, tier, len(routes))
+	log.Printf("[PROXY] id=%s model=%s tier=%s routes=%d task=%s", requestUUID, model, tier, len(routes), taskType)
 
 	if len(routes) == 0 {
-		log.Printf("[PROXY] No routes configured for tier: %s (current task: %s)", tier, h.cfg.GetCurrentTask())
+		log.Printf("[PROXY] No routes configured for tier: %s (current task: %s)", tier, taskType)
 		http.Error(w, `{"error":"no routes configured for tier"}`, http.StatusBadGateway)
 		return
 	}
@@ -62,8 +67,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		maxAttempts = h.cfg.Fallback.MaxRetries + 1
 	}
 
+	var lastErr string
 	for attempt := 0; attempt < maxAttempts; attempt++ {
-		entry := h.selector.SelectExcluding(routes, excluded)
+		entry := h.selector.Select(routes, taskType, excluded)
 		if entry == nil {
 			break
 		}
@@ -75,8 +81,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 
 		token := provCfg.ResolveAuthToken()
-		log.Printf("[AUTH] attempt=%d provider=%s token=%s url=%s",
-			attempt+1, entry.Provider, maskToken(token), provCfg.BaseURL)
+		log.Printf("[AUTH] attempt=%d provider=%s token=%s",
+			attempt+1, entry.Provider, maskToken(token))
 
 		// Check concurrency limit
 		if !h.limiter.TryAcquire(entry.Provider) {
@@ -100,6 +106,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			h.limiter.Release(entry.Provider)
 			log.Printf("request to %s failed: %v", entry.Provider, err)
 			excluded[entry.Provider] = true
+			h.updateNetworkMetrics(entry.Provider, false)
+			lastErr = err.Error()
 			continue
 		}
 
@@ -111,6 +119,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			h.limiter.Release(entry.Provider)
 			log.Printf("[AUTH] FAILED provider=%s status=%d body=%s", entry.Provider, resp.StatusCode, string(respBody))
 			excluded[entry.Provider] = true
+			h.updateNetworkMetrics(entry.Provider, false)
+			lastErr = "auth failed"
 			continue
 		}
 
@@ -119,23 +129,31 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			h.limiter.Release(entry.Provider)
 			log.Printf("provider %s returned %d, trying fallback", entry.Provider, resp.StatusCode)
 			excluded[entry.Provider] = true
+			h.updateNetworkMetrics(entry.Provider, false)
+			lastErr = "server error"
 			continue
 		}
 
 		defer resp.Body.Close()
+		
+		// Success! Update success rate
+		h.updateNetworkMetrics(entry.Provider, true)
+
 		usage, err := StreamResponse(w, resp)
 		h.limiter.Release(entry.Provider) // release after stream completes
 		if err != nil {
 			log.Printf("stream error from %s: %v", entry.Provider, err)
+			lastErr = err.Error()
 		}
 
-		// Record token stats
+		// Record record with UUID and Latency
 		routedModel := entry.Model
 		if routedModel == "" {
 			routedModel = model
 		}
 		if h.store != nil {
 			h.store.Record(storage.RequestRecord{
+				UUID:           requestUUID,
 				Timestamp:      time.Now(),
 				Provider:       entry.Provider,
 				RequestedModel: model,
@@ -143,17 +161,57 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				Tier:           tier,
 				InputTokens:    usage.InputTokens,
 				OutputTokens:   usage.OutputTokens,
+				LatencyMs:      int(time.Since(startTime).Milliseconds()),
+				Error:          lastErr,
 			})
 		}
 
-		log.Printf("routed %s/%s → %s (in:%d out:%d)",
-			h.cfg.GetCurrentTask(), tier, entry.Provider,
-			usage.InputTokens, usage.OutputTokens)
 		return
 	}
 
-	log.Printf("[PROXY] All providers failed for %s/%s after %d attempts", h.cfg.GetCurrentTask(), tier, maxAttempts)
+	log.Printf("[PROXY] All providers failed for %s/%s after %d attempts", taskType, tier, maxAttempts)
 	http.Error(w, `{"error":"all providers failed"}`, http.StatusBadGateway)
+}
+
+func (h *Handler) updateNetworkMetrics(providerID string, success bool) {
+	if h.store == nil {
+		return
+	}
+
+	metrics, err := h.store.GetMetrics()
+	if err != nil {
+		return
+	}
+
+	m, ok := metrics[providerID]
+	if !ok {
+		// Default values if first time
+		m = &storage.ProviderMetrics{
+			Intelligence: 0.5,
+			Stability:    0.9,
+			SuccessRate:  1.0,
+		}
+		// Special cases based on calibration
+		if providerID == "claude" {
+			m.Intelligence = 0.95
+			m.Stability = 0.95
+		} else if providerID == "kimi" {
+			m.Intelligence = 0.85
+			m.Stability = 0.98
+		} else if providerID == "z.ai" {
+			m.Intelligence = 0.80
+			m.Stability = 0.60
+		}
+	}
+
+	alpha := 0.1
+	successVal := 0.0
+	if success {
+		successVal = 1.0
+	}
+	newSR := alpha*successVal + (1.0-alpha)*m.SuccessRate
+
+	_ = h.store.UpdateMetrics(providerID, m.Intelligence, m.Stability, newSR)
 }
 
 func maskToken(token string) string {

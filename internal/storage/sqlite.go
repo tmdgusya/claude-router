@@ -40,20 +40,47 @@ func NewSQLiteStore(dbPath string) (*SQLiteStore, error) {
 	schema := `
 	CREATE TABLE IF NOT EXISTS requests (
 		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		uuid TEXT,
 		timestamp DATETIME DEFAULT (datetime('now')),
 		provider TEXT NOT NULL,
 		requested_model TEXT NOT NULL DEFAULT '',
 		routed_model TEXT NOT NULL DEFAULT '',
 		tier TEXT NOT NULL,
 		input_tokens INTEGER NOT NULL DEFAULT 0,
-		output_tokens INTEGER NOT NULL DEFAULT 0
+		output_tokens INTEGER NOT NULL DEFAULT 0,
+		latency_ms INTEGER DEFAULT 0,
+		error TEXT DEFAULT '',
+		feedback_rating INTEGER
 	);
+	CREATE INDEX IF NOT EXISTS idx_requests_uuid ON requests(uuid);
 	CREATE INDEX IF NOT EXISTS idx_requests_timestamp ON requests(timestamp);
 	CREATE INDEX IF NOT EXISTS idx_requests_provider ON requests(provider);
+
+	CREATE TABLE IF NOT EXISTS provider_metrics (
+		provider_id TEXT PRIMARY KEY,
+		intelligence REAL DEFAULT 0.5,
+		stability REAL DEFAULT 0.9,
+		success_rate REAL DEFAULT 1.0,
+		total_requests INTEGER DEFAULT 0,
+		total_errors INTEGER DEFAULT 0,
+		last_updated DATETIME DEFAULT (datetime('now'))
+	);
 	`
 	if _, err := db.Exec(schema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("create schema: %w", err)
+	}
+
+	// Migrate old schema if needed (adding columns)
+	columns := map[string]string{
+		"uuid":            "TEXT",
+		"latency_ms":      "INTEGER DEFAULT 0",
+		"error":           "TEXT DEFAULT ''",
+		"feedback_rating": "INTEGER",
+	}
+	for col, typ := range columns {
+		query := fmt.Sprintf("ALTER TABLE requests ADD COLUMN %s %s", col, typ)
+		_, _ = db.Exec(query) // Ignore errors if columns already exist
 	}
 
 	store := &SQLiteStore{
@@ -117,8 +144,8 @@ func (s *SQLiteStore) flush(records []RequestRecord) {
 	defer tx.Rollback()
 
 	stmt, err := tx.Prepare(`
-		INSERT INTO requests (timestamp, provider, requested_model, routed_model, tier, input_tokens, output_tokens)
-		VALUES (?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO requests (uuid, timestamp, provider, requested_model, routed_model, tier, input_tokens, output_tokens, latency_ms, error)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`)
 	if err != nil {
 		log.Printf("[storage] failed to prepare statement: %v", err)
@@ -128,6 +155,7 @@ func (s *SQLiteStore) flush(records []RequestRecord) {
 
 	for _, rec := range records {
 		_, err := stmt.Exec(
+			rec.UUID,
 			rec.Timestamp.UTC().Format("2006-01-02 15:04:05"),
 			rec.Provider,
 			rec.RequestedModel,
@@ -135,6 +163,8 @@ func (s *SQLiteStore) flush(records []RequestRecord) {
 			rec.Tier,
 			rec.InputTokens,
 			rec.OutputTokens,
+			rec.LatencyMs,
+			rec.Error,
 		)
 		if err != nil {
 			log.Printf("[storage] failed to insert record: %v", err)
@@ -144,6 +174,61 @@ func (s *SQLiteStore) flush(records []RequestRecord) {
 	if err := tx.Commit(); err != nil {
 		log.Printf("[storage] failed to commit transaction: %v", err)
 	}
+}
+
+// UpdateMetrics updates the dynamic metrics for a provider.
+func (s *SQLiteStore) UpdateMetrics(providerID string, intelligence, stability, successRate float64) error {
+	isError := 0
+	if successRate < 1.0 { // simplified: if update is from a failure
+		isError = 1
+	}
+
+	query := `
+		INSERT INTO provider_metrics (provider_id, intelligence, stability, success_rate, total_requests, total_errors, last_updated)
+		VALUES (?, ?, ?, ?, 1, ?, datetime('now'))
+		ON CONFLICT(provider_id) DO UPDATE SET
+			intelligence = ?,
+			stability = ?,
+			success_rate = ?,
+			total_requests = total_requests + 1,
+			total_errors = total_errors + ?,
+			last_updated = datetime('now')
+	`
+	_, err := s.db.Exec(query,
+		providerID, intelligence, stability, successRate, isError,
+		intelligence, stability, successRate, isError,
+	)
+	return err
+}
+
+// GetMetrics retrieves current metrics for all providers.
+func (s *SQLiteStore) GetMetrics() (map[string]*ProviderMetrics, error) {
+	rows, err := s.db.Query(`
+		SELECT provider_id, intelligence, stability, success_rate, total_requests, total_errors, last_updated
+		FROM provider_metrics
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	metrics := make(map[string]*ProviderMetrics)
+	for rows.Next() {
+		m := &ProviderMetrics{}
+		var lastUpdated string
+		if err := rows.Scan(&m.ProviderID, &m.Intelligence, &m.Stability, &m.SuccessRate, &m.TotalRequests, &m.TotalErrors, &lastUpdated); err != nil {
+			continue
+		}
+		m.LastUpdated, _ = time.Parse("2006-01-02 15:04:05", lastUpdated)
+		metrics[m.ProviderID] = m
+	}
+	return metrics, nil
+}
+
+// RecordFeedback stores user feedback for a specific request.
+func (s *SQLiteStore) RecordFeedback(requestID string, rating int) error {
+	_, err := s.db.Exec(`UPDATE requests SET feedback_rating = ? WHERE uuid = ?`, rating, requestID)
+	return err
 }
 
 // Record stores a request record asynchronously.

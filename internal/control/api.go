@@ -96,6 +96,61 @@ func (a *API) HandleHealth(w http.ResponseWriter, r *http.Request) {
 	w.Write([]byte(`{"status":"ok"}`))
 }
 
+func (a *API) HandleFeedback(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		RequestID string `json:"request_id"`
+		Rating    int    `json:"rating"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, `{"error":"invalid request body"}`, http.StatusBadRequest)
+		return
+	}
+
+	if req.Rating < 1 || req.Rating > 5 {
+		http.Error(w, `{"error":"rating must be between 1 and 5"}`, http.StatusBadRequest)
+		return
+	}
+
+	// 1. Record feedback in storage
+	if err := a.store.RecordFeedback(req.RequestID, req.Rating); err != nil {
+		log.Printf("[api] RecordFeedback error: %v", err)
+	}
+
+	// 2. Update Intelligence score (I_j) for the provider
+	// Find provider for this request
+	recent, err := a.store.RecentRequests(500)
+	if err == nil {
+		var providerID string
+		for _, rec := range recent {
+			if rec.UUID == req.RequestID {
+				providerID = rec.Provider
+				break
+			}
+		}
+
+		if providerID != "" {
+			metrics, err := a.store.GetMetrics()
+			if err == nil {
+				m, ok := metrics[providerID]
+				if !ok {
+					m = &storage.ProviderMetrics{Intelligence: 0.5, Stability: 0.9, SuccessRate: 1.0}
+				}
+
+				eta := 0.05
+				target := float64(req.Rating-1) / 4.0
+				newInt := m.Intelligence + eta*(target-m.Intelligence)
+				
+				_ = a.store.UpdateMetrics(providerID, newInt, m.Stability, m.SuccessRate)
+				log.Printf("[api] updated intelligence for %s: %.4f -> %.4f (rating: %d)", 
+					providerID, m.Intelligence, newInt, req.Rating)
+			}
+		}
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
+}
+
 func (a *API) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/status", a.HandleStatus)
 	mux.HandleFunc("PUT /api/task-type", a.HandleSetTaskType)
@@ -103,4 +158,5 @@ func (a *API) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/stats", a.HandleStats)
 	mux.HandleFunc("POST /api/stats/reset", a.HandleStatsReset)
 	mux.HandleFunc("GET /api/health", a.HandleHealth)
+	mux.HandleFunc("POST /api/feedback", a.HandleFeedback)
 }
